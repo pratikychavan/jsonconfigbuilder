@@ -1,83 +1,107 @@
 import streamlit as st
 import json
-import os
 
-st.set_page_config(page_title="JSON Config Builder", layout="wide")
+def generate_form_from_template(template, path=""):
+    """
+    Recursively generates a Streamlit form based on a JSON template,
+    with better UI for nested objects and lists.
+    """
+    user_inputs = {}
+    for key, value in template.items():
+        # Create a unique key for each widget to avoid conflicts
+        widget_key = f"{path}.{key}" if path else key
 
-if "config" not in st.session_state:
-    st.session_state.config = {}
+        if isinstance(value, dict):
+            # Use an expander for nested dictionaries to improve layout
+            with st.expander(key, expanded=True):
+                user_inputs[key] = generate_form_from_template(value, path=widget_key)
+        elif isinstance(value, list):
+            st.subheader(f"{key} (list)")
 
-def add_entry(path, key, value):
-    current = st.session_state.config
-    for p in path:
-        current = current.setdefault(p, {})
-    current[key] = value
+            # Initialize the list in session_state if it doesn't exist
+            if widget_key not in st.session_state:
+                st.session_state[widget_key] = list(value)
 
-def remove_entry(path, key):
-    if not path:  
-        st.session_state.config.pop(key, None)
+            current_list = st.session_state[widget_key]
+            
+            # Display each item in the list with a remove button
+            for i in range(len(current_list)):
+                item_path = f"{widget_key}[{i}]"
+                cols = st.columns((8, 1))
+                with cols[0]:
+                    if isinstance(current_list[i], dict):
+                        current_list[i] = generate_form_from_template(current_list[i], path=item_path)
+                    else:
+                        current_list[i] = st.text_input(
+                            f"Item {i+1}",
+                            value=current_list[i],
+                            key=item_path
+                        )
+                with cols[1]:
+                    if st.button("🗑️", key=f"remove_{item_path}", help=f"Remove item {i+1}"):
+                        current_list.pop(i)
+                        st.experimental_rerun()
+
+            # Button to add a new item to the list
+            if st.button(f"Add to {key}", key=f"add_{widget_key}"):
+                # Add a new item based on the template's first item, or a default
+                if value:
+                    new_item = value[0]
+                else:
+                    new_item = ""  # Default for an empty list
+                current_list.append(new_item)
+                st.experimental_rerun()
+            
+            user_inputs[key] = current_list
+        else:
+            # Handle simple key-value pairs
+            user_inputs[key] = st.text_input(f"Enter value for {key}", value=value, key=widget_key)
+            
+    return user_inputs
+
+def main():
+    """
+    Main function to run the Streamlit app.
+    This application is cross-platform and works on Windows, Linux, and macOS.
+    """
+    st.title("JSON Config Builder")
+
+    st.sidebar.header("Upload JSON Template")
+    uploaded_file = st.sidebar.file_uploader("Upload a JSON file", type="json")
+
+    if uploaded_file is None:
+        st.info("Please upload a JSON template file to begin.")
         return
 
-    current = st.session_state.config
-    for p in path[:-1]:
-        current = current.get(p, {})
-    if isinstance(current, dict):
-        current.pop(key, None)
+    template_json = uploaded_file.getvalue().decode("utf-8")
+    # When a new file is uploaded, clear the session state to avoid conflicts
+    if "last_uploaded_filename" not in st.session_state or st.session_state.last_uploaded_filename != uploaded_file.name:
+        for key in list(st.session_state.keys()):
+            del st.session_state[key]
+        st.session_state.last_uploaded_filename = uploaded_file.name
 
-st.sidebar.header("Configuration Options")
-
-st.sidebar.subheader("Add Entry")
-path_input = st.sidebar.text_input("Path (dot-separated, e.g., parent.child)")
-key = st.sidebar.text_input("Key")
-value = st.sidebar.text_input("Value")
-
-path = path_input.split(".") if path_input else []
-
-if st.sidebar.button("Add/Update"):
-    if key and value:
-        add_entry(path, key, value)
-        st.sidebar.success(f"Added/Updated: {'.'.join(path + [key])}")
-    else:
-        st.sidebar.error("Path, Key, and Value cannot be empty")
-
-st.sidebar.subheader("Remove Entry")
-remove_path_input = st.sidebar.text_input("Path to Key (dot-separated)")
-
-if st.sidebar.button("Remove"):
-    remove_path = remove_path_input.split(".") if remove_path_input else []
-    if remove_path:
-        *parent_path, key_to_remove = remove_path
-        remove_entry(parent_path, key_to_remove)
-        st.sidebar.success(f"Removed: {remove_path_input}")
-    else:
-        st.sidebar.error("Path cannot be empty")
-
-st.sidebar.subheader("Upload JSON Config")
-uploaded_file = st.sidebar.file_uploader("Choose a JSON file", type="json")
-
-if uploaded_file:
     try:
-        uploaded_config = json.load(uploaded_file)
-        st.session_state.config.update(uploaded_config)
-        st.sidebar.success("Configuration file uploaded successfully.")
-    except Exception as e:
-        st.sidebar.error(f"Error loading JSON: {e}")
+        template = json.loads(template_json)
+    except json.JSONDecodeError:
+        st.error("Invalid JSON template.")
+        return
 
-st.title("JSON Config Builder")
+    st.sidebar.header("Current Template")
+    st.sidebar.json(template)
 
-col1, col2 = st.columns([3, 1])
-with col1:
-    st.subheader("Current JSON Configuration")
-with col2:
-    if st.session_state.config:
-        json_data = json.dumps(st.session_state.config, indent=4)
+    st.header("Fill out the configuration")
+    filled_config = generate_form_from_template(template)
+
+    if st.button("Generate Configuration"):
+        st.header("Generated JSON Configuration")
+        st.json(filled_config)
+        # Provide a download button for the generated JSON
         st.download_button(
             label="Download JSON",
-            data=json_data,
+            data=json.dumps(filled_config, indent=4),
             file_name="config.json",
             mime="application/json",
         )
-    else:
-        st.info("No configuration to download.")
 
-st.json(st.session_state.config)
+if __name__ == "__main__":
+    main()
